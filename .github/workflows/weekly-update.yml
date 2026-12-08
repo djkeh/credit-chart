@@ -37,7 +37,6 @@ jobs:
             echo "generated=true" >> "$GITHUB_OUTPUT"
           else
             echo "generated=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::데이터 수집 또는 index.html 생성에 실패하여 배포를 건너뛰고 기존 gh-pages를 유지합니다."
             echo "⚠️ 데이터 수집 실패로 배포를 건너뛰고 기존 GitHub Pages 배포를 유지했습니다." >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -54,3 +53,9 @@ jobs:
           user_name: 'djkeh'
           user_email: 'djkeh@gmail.com'
           commit_message: "Weekly automated update: Credit Chart"
+
+      - name: Fail if data collection failed
+        if: steps.generate.outputs.generated != 'true'
+        run: |
+          echo "::error::데이터 수집 또는 index.html 생성에 실패했습니다. (기존 gh-pages 배포는 유지됨)"
+          exit 1
