@@ -1,6 +1,7 @@
 import os
 import time
 import traceback
+import urllib.parse
 import warnings
 import datetime as dt
 
@@ -12,35 +13,34 @@ warnings.filterwarnings("ignore")
 
 # DART API 키 (https://opendart.fss.or.kr 에서 무료 발급)
 DART_API_KEY = os.environ.get("DART_API_KEY", "")
+# 공공데이터포털 API 키 (https://www.data.go.kr/data/15094809/openapi.do)
+DATA_GO_KR_API_KEY = urllib.parse.unquote(
+    os.environ.get("DATA_GO_KR_API_KEY", "").strip()
+)
 
 # 차트 기간: 2024년 1월 1일 ~ 오늘
 START_DATE = "2024-01-01"
 
-# ── FreeSIS 설정 (브라우저 개발자도구로 확인한 실제 파라미터) ─────────────────
-FREESIS_DATA_URL = "https://freesis.kofia.or.kr/meta/getMetaDataList.do"
-FREESIS_HEADERS = {
-    "Content-Type": "application/json",
+# ── 금융위원회_금융투자협회종합통계정보 Open API (공공데이터포털 #15094809) ───
+KOFIA_API_URL = (
+    "https://apis.data.go.kr/1160100/service/"
+    "GetKofiaStatisticsInfoService/getGrantingOfCreditBalanceInfo"
+)
+KOFIA_HEADERS = {
+    "Accept": "application/json",
     "User-Agent": (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/131.0.0.0 Safari/537.36"
     ),
 }
-FREESIS_MAX_RETRIES = 3
-FREESIS_RETRY_BACKOFF = 5   # 초 (지수 백오프 기준)
-FREESIS_TIMEOUT = (15, 30)  # (connect, read) 타임아웃(초)
-FREESIS_PARAMS = {
-    "OBJ_NM":  "STATSCU0100000070BO",
-    "tmpV1":   "D",           # D=일별
-    "tmpV40":  "1000000",     # 단위(백만원)
-    "tmpV41":  "1",
-    "tmpV45":  "{START_DATE}",
-    "tmpV46":  "{END_DATE}",
-}
-DATA_JSON_PATH = ["ds1"]
-DATE_FIELD     = "TMPV1"      # 날짜 (YYYYMMDD)
-BALANCE_FIELD  = "TMPV2"      # 코스피+코스닥 신용융자 합산 (백만원)
-BALANCE_UNIT   = 1e6          # 백만원 → 조원
+KOFIA_PAGE_SIZE     = 1000
+KOFIA_MAX_RETRIES   = 3
+KOFIA_RETRY_BACKOFF = 5         # 초 (지수 백오프 기준)
+KOFIA_TIMEOUT       = (15, 30)  # (connect, read) 타임아웃(초)
+DATE_FIELD          = "basDt"          # 기준일자 (YYYYMMDD)
+BALANCE_FIELD       = "crdTrFingWhl"   # 신용거래융자 전체(유가증권+코스닥, 원)
+BALANCE_UNIT        = 1e12             # 원 → 조원
 
 # ── 한도선 계산 설정 ──────────────────────────────────────────────────────────
 # DART 고유번호 (corp_code) — fnlttMultiAcnt API에서 콤마 구분으로 한 번에 조회
@@ -65,43 +65,83 @@ CREDIT_LOAN_SHARE = 0.50   # 신용공여 전체 한도 중 신용거래융자 �
 OUTPUT_FILE = "index.html"
 
 
-def fetch_credit_balance(start_date: str, end_date: str) -> pd.DataFrame:
-    """FreeSIS에서 신용거래융자 잔고를 수집합니다. (단위: 조원)"""
-    s = start_date.replace("-", "")
-    e = end_date.replace("-", "")
+def fetch_credit_balance(start_date: str, end_date: str,
+                         api_key: str = "") -> pd.DataFrame:
+    """공공데이터포털 공식 Open API에서 신용거래융자 잔고를 수집합니다. (단위: 조원)"""
+    key = urllib.parse.unquote((api_key or DATA_GO_KR_API_KEY).strip())
+    if not key:
+        raise ValueError("DATA_GO_KR_API_KEY 환경변수가 설정되지 않았습니다.")
 
-    payload = {"dmSearch": {
-        k: v.replace("{START_DATE}", s).replace("{END_DATE}", e)
-        for k, v in FREESIS_PARAMS.items()
-    }}
+    begin_dt = start_date.replace("-", "")
+    # 공식 가이드 기준 endBasDt는 미만(<) 조건이므로 종료일 + 1일 지정
+    end_dt_exclusive = (
+        dt.date.fromisoformat(end_date) + dt.timedelta(days=1)
+    ).strftime("%Y%m%d")
 
-    print(f"  [FreeSIS] {start_date} ~ {end_date} 조회 중...")
-    resp = None
-    for attempt in range(1, FREESIS_MAX_RETRIES + 1):
-        try:
-            resp = requests.post(
-                FREESIS_DATA_URL,
-                json=payload,
-                headers=FREESIS_HEADERS,
-                timeout=FREESIS_TIMEOUT,
+    print(f"  [KOFIA API] {start_date} ~ {end_date} 조회 중...")
+    rows = []
+    page_no = 1
+
+    while True:
+        params = {
+            "serviceKey": key,
+            "numOfRows":  KOFIA_PAGE_SIZE,
+            "pageNo":     page_no,
+            "resultType": "json",
+            "beginBasDt": begin_dt,
+            "endBasDt":   end_dt_exclusive,
+        }
+
+        resp = None
+        for attempt in range(1, KOFIA_MAX_RETRIES + 1):
+            try:
+                resp = requests.get(
+                    KOFIA_API_URL,
+                    params=params,
+                    headers=KOFIA_HEADERS,
+                    timeout=KOFIA_TIMEOUT,
+                )
+                resp.raise_for_status()
+                break
+            except requests.exceptions.RequestException as e:
+                if attempt == KOFIA_MAX_RETRIES:
+                    raise
+                wait = KOFIA_RETRY_BACKOFF * (2 ** (attempt - 1))
+                print(f"  [KOFIA API] 요청 실패 ({attempt}/{KOFIA_MAX_RETRIES}): {e}"
+                      f" → {wait}초 후 재시도...")
+                time.sleep(wait)
+
+        payload = resp.json()
+        response = payload.get("response", {})
+        header = response.get("header", {})
+        result_code = str(header.get("resultCode", ""))
+        if result_code != "00":
+            result_msg = header.get("resultMsg", "Unknown error")
+            raise RuntimeError(
+                f"공공데이터포털 API 오류 (code={result_code}): {result_msg}"
             )
-            resp.raise_for_status()
-            break
-        except requests.exceptions.RequestException as e:
-            if attempt == FREESIS_MAX_RETRIES:
-                raise
-            wait = FREESIS_RETRY_BACKOFF * (2 ** (attempt - 1))
-            print(f"  [FreeSIS] 요청 실패 ({attempt}/{FREESIS_MAX_RETRIES}): {e}"
-                  f" → {wait}초 후 재시도...")
-            time.sleep(wait)
 
-    data = resp.json()
-    rows = data
-    for key in DATA_JSON_PATH:
-        rows = rows[key]
+        body = response.get("body", {})
+        total_count = int(body.get("totalCount", 0))
+        items_container = body.get("items")
+        page_items = (
+            items_container.get("item", [])
+            if isinstance(items_container, dict)
+            else []
+        )
+        if isinstance(page_items, dict):
+            page_items = [page_items]
+
+        if not page_items:
+            break
+
+        rows.extend(page_items)
+        if len(rows) >= total_count:
+            break
+        page_no += 1
 
     if not rows:
-        raise ValueError("FreeSIS 응답 데이터가 비어 있습니다.")
+        raise ValueError("공공데이터포털 KOFIA API 응답 데이터가 비어 있습니다.")
 
     records = []
     for row in rows:
@@ -117,14 +157,14 @@ def fetch_credit_balance(start_date: str, end_date: str) -> pd.DataFrame:
             continue
 
     if not records:
-        raise ValueError(f"FreeSIS 파싱 결과 없음. 첫 행: {rows[0]}")
+        raise ValueError(f"KOFIA API 파싱 결과 없음. 첫 행: {rows[0]}")
 
     df = (pd.DataFrame(records)
           .set_index("date")
           .sort_index()
           .pipe(lambda d: d[~d.index.duplicated(keep="last")]))
 
-    print(f"  [FreeSIS] {len(df)}개 영업일. "
+    print(f"  [KOFIA API] {len(df)}개 영업일. "
           f"최신: {df['balance'].iloc[-1]:.2f}조원 ({df.index[-1].date()})")
     return df
 
@@ -527,7 +567,7 @@ def build_chart(weekly_balance: pd.DataFrame,
             text=(
                 "개인 신용거래융자 잔고 + 증권사 신용공여 한도 추이<br>"
                 f"<sup>주간 단위 | 데이터 기준일: {fetch_date} | "
-                "출처: 금융투자협회 FreeSIS · 금융감독원 DART</sup>"
+                "출처: 금융위원회·금융투자협회(공공데이터포털) · 금융감독원 DART</sup>"
             ),
             font=dict(size=17),
             x=0.5,
@@ -612,7 +652,7 @@ def _run():
     print("=" * 55)
 
     # 1) 잔고 수집
-    print("\n[1/4] 신용거래융자 잔고 수집 (FreeSIS)...")
+    print("\n[1/4] 신용거래융자 잔고 수집 (공공데이터포털 KOFIA)...")
     balance_df = fetch_credit_balance(start_str, end_str)
 
     # 2) 자기자본 수집
