@@ -1,5 +1,6 @@
 import os
 import time
+import traceback
 import warnings
 import datetime as dt
 
@@ -575,7 +576,32 @@ def build_chart(weekly_balance: pd.DataFrame,
     return fig
 
 
+def _write_github_failure_summary(exc: Exception) -> None:
+    """GitHub Actions 실행 실패 시 Job Summary와 에러 어노테이션에 원인을 기록합니다."""
+    err_msg = f"{type(exc).__name__}: {exc}".replace("\n", " ")
+    print(f"::error::{err_msg}")
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    with open(summary_path, "a", encoding="utf-8") as f:
+        f.write(
+            f"### ❌ 차트 생성 실패 (`{type(exc).__name__}`)\n\n"
+            f"- **원인**: `{exc}`\n\n"
+            f"<details><summary>Traceback</summary>\n\n"
+            f"```text\n{traceback.format_exc()}```\n\n"
+            f"</details>\n\n"
+        )
+
+
 def main():
+    try:
+        _run()
+    except Exception as exc:
+        _write_github_failure_summary(exc)
+        raise
+
+
+def _run():
     today     = dt.date.today()
     start_str = START_DATE
     end_str   = today.strftime("%Y-%m-%d")
