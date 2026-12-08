@@ -16,7 +16,15 @@ DART_API_KEY = os.environ.get("DART_API_KEY", "")
 START_DATE = "2024-01-01"
 
 # ── FreeSIS 설정 (브라우저 개발자도구로 확인한 실제 파라미터) ─────────────────
-FREESIS_DATA_URL = "http://freesis.kofia.or.kr/meta/getMetaDataList.do"
+FREESIS_DATA_URL = "https://freesis.kofia.or.kr/meta/getMetaDataList.do"
+FREESIS_HEADERS = {
+    "Content-Type": "application/json",
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+}
 FREESIS_PARAMS = {
     "OBJ_NM":  "STATSCU0100000070BO",
     "tmpV1":   "D",           # D=일별
@@ -65,7 +73,7 @@ def fetch_credit_balance(start_date: str, end_date: str) -> pd.DataFrame:
 
     print(f"  [FreeSIS] {start_date} ~ {end_date} 조회 중...")
     resp = requests.post(FREESIS_DATA_URL, json=payload,
-                         headers={"Content-Type": "application/json"},
+                         headers=FREESIS_HEADERS,
                          timeout=30)
     resp.raise_for_status()
 
