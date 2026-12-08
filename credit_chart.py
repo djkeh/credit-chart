@@ -243,11 +243,11 @@ def fetch_dart_equity(api_key: str) -> pd.DataFrame:
                             pass
                         break  # 한 회사당 자본총계는 하나면 충분
 
-                time.sleep(0.12)  # DART rate limit (초당 약 8회)
-
             except Exception as exc:
                 print(f"    [DART] {name} {year}Q{month//3} 실패: {exc}")
                 continue
+            finally:
+                time.sleep(0.12)  # DART rate limit (초당 약 8회)
 
         if quarter_companies >= 5:   # 10개사 중 절반 이상 수집돼야 유효
             monthly[qend] = quarter_total
