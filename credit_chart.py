@@ -25,6 +25,9 @@ FREESIS_HEADERS = {
         "Chrome/131.0.0.0 Safari/537.36"
     ),
 }
+FREESIS_MAX_RETRIES = 3
+FREESIS_RETRY_BACKOFF = 5   # 초 (지수 백오프 기준)
+FREESIS_TIMEOUT = (15, 30)  # (connect, read) 타임아웃(초)
 FREESIS_PARAMS = {
     "OBJ_NM":  "STATSCU0100000070BO",
     "tmpV1":   "D",           # D=일별
@@ -72,10 +75,24 @@ def fetch_credit_balance(start_date: str, end_date: str) -> pd.DataFrame:
     }}
 
     print(f"  [FreeSIS] {start_date} ~ {end_date} 조회 중...")
-    resp = requests.post(FREESIS_DATA_URL, json=payload,
-                         headers=FREESIS_HEADERS,
-                         timeout=30)
-    resp.raise_for_status()
+    resp = None
+    for attempt in range(1, FREESIS_MAX_RETRIES + 1):
+        try:
+            resp = requests.post(
+                FREESIS_DATA_URL,
+                json=payload,
+                headers=FREESIS_HEADERS,
+                timeout=FREESIS_TIMEOUT,
+            )
+            resp.raise_for_status()
+            break
+        except requests.exceptions.RequestException as e:
+            if attempt == FREESIS_MAX_RETRIES:
+                raise
+            wait = FREESIS_RETRY_BACKOFF * (2 ** (attempt - 1))
+            print(f"  [FreeSIS] 요청 실패 ({attempt}/{FREESIS_MAX_RETRIES}): {e}"
+                  f" → {wait}초 후 재시도...")
+            time.sleep(wait)
 
     data = resp.json()
     rows = data
