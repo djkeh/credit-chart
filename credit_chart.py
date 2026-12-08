@@ -1,5 +1,6 @@
 import os
 import time
+import traceback
 import warnings
 import datetime as dt
 
@@ -16,7 +17,18 @@ DART_API_KEY = os.environ.get("DART_API_KEY", "")
 START_DATE = "2024-01-01"
 
 # ── FreeSIS 설정 (브라우저 개발자도구로 확인한 실제 파라미터) ─────────────────
-FREESIS_DATA_URL = "http://freesis.kofia.or.kr/meta/getMetaDataList.do"
+FREESIS_DATA_URL = "https://freesis.kofia.or.kr/meta/getMetaDataList.do"
+FREESIS_HEADERS = {
+    "Content-Type": "application/json",
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+}
+FREESIS_MAX_RETRIES = 3
+FREESIS_RETRY_BACKOFF = 5   # 초 (지수 백오프 기준)
+FREESIS_TIMEOUT = (15, 30)  # (connect, read) 타임아웃(초)
 FREESIS_PARAMS = {
     "OBJ_NM":  "STATSCU0100000070BO",
     "tmpV1":   "D",           # D=일별
@@ -64,10 +76,24 @@ def fetch_credit_balance(start_date: str, end_date: str) -> pd.DataFrame:
     }}
 
     print(f"  [FreeSIS] {start_date} ~ {end_date} 조회 중...")
-    resp = requests.post(FREESIS_DATA_URL, json=payload,
-                         headers={"Content-Type": "application/json"},
-                         timeout=30)
-    resp.raise_for_status()
+    resp = None
+    for attempt in range(1, FREESIS_MAX_RETRIES + 1):
+        try:
+            resp = requests.post(
+                FREESIS_DATA_URL,
+                json=payload,
+                headers=FREESIS_HEADERS,
+                timeout=FREESIS_TIMEOUT,
+            )
+            resp.raise_for_status()
+            break
+        except requests.exceptions.RequestException as e:
+            if attempt == FREESIS_MAX_RETRIES:
+                raise
+            wait = FREESIS_RETRY_BACKOFF * (2 ** (attempt - 1))
+            print(f"  [FreeSIS] 요청 실패 ({attempt}/{FREESIS_MAX_RETRIES}): {e}"
+                  f" → {wait}초 후 재시도...")
+            time.sleep(wait)
 
     data = resp.json()
     rows = data
@@ -550,7 +576,32 @@ def build_chart(weekly_balance: pd.DataFrame,
     return fig
 
 
+def _write_github_failure_summary(exc: Exception) -> None:
+    """GitHub Actions 실행 실패 시 Job Summary와 에러 어노테이션에 원인을 기록합니다."""
+    err_msg = f"{type(exc).__name__}: {exc}".replace("\n", " ")
+    print(f"::error::{err_msg}")
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary_path:
+        return
+    with open(summary_path, "a", encoding="utf-8") as f:
+        f.write(
+            f"### ❌ 차트 생성 실패 (`{type(exc).__name__}`)\n\n"
+            f"- **원인**: `{exc}`\n\n"
+            f"<details><summary>Traceback</summary>\n\n"
+            f"```text\n{traceback.format_exc()}```\n\n"
+            f"</details>\n\n"
+        )
+
+
 def main():
+    try:
+        _run()
+    except Exception as exc:
+        _write_github_failure_summary(exc)
+        raise
+
+
+def _run():
     today     = dt.date.today()
     start_str = START_DATE
     end_str   = today.strftime("%Y-%m-%d")
