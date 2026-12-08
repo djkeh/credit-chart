@@ -2,8 +2,8 @@ name: Weekly Credit Chart Update
 
 on:
   schedule:
-    # 매주 월요일 오전 8시 KST (UTC 23:00 일요일)
-    - cron: '0 23 * * 0'
+    # 매주 월요일 오후 3시 KST (UTC 06:00 월요일, 공식 API 영업일 T+1 13:00 KST 반영 이후)
+    - cron: '0 6 * * 1'
   workflow_dispatch: # 수동 실행 기능
 
 permissions:
@@ -32,6 +32,7 @@ jobs:
         id: generate
         env:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          DATA_GO_KR_API_KEY: ${{ secrets.DATA_GO_KR_API_KEY }}
         run: |
           if python credit_chart.py && [ -f "index.html" ]; then
             echo "generated=true" >> "$GITHUB_OUTPUT"
